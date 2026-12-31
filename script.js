@@ -1,159 +1,161 @@
-const byId = id => document.getElementById(id);
-const read = key => JSON.parse(localStorage.getItem(key) || "null");
-const save = (key, value) => localStorage.setItem(key, JSON.stringify(value));
-const admin = { name: "Admin", email: "admin@campus.edu", password: "Admin123", role: "admin" };
+// Navigation and feedback for the single-page, file-open demo.
+let returnRoute = "";
+let pendingNotice = "";
+const page = document.getElementById("page");
+const notice = document.getElementById("notice");
+const sidebar = document.getElementById("sidebar");
+const menu = document.getElementById("menuToggle");
+const { h, icon, link, button } = UI;
 
-function message(text, error = false) {
-  const target = byId(read("campusSession") ? "dashMessage" : "message");
-  target.textContent = text;
-  target.classList.toggle("error", error);
+function route() {
+  return location.hash.slice(1) || "explore";
 }
-
-function showTab(signup) {
-  byId("loginForm").hidden = signup;
-  byId("signupForm").hidden = !signup;
-  byId("loginTab").classList.toggle("selected", !signup);
-  byId("signupTab").classList.toggle("selected", signup);
-  byId("loginTab").setAttribute("aria-pressed", String(!signup));
-  byId("signupTab").setAttribute("aria-pressed", String(signup));
-  message("");
+function notify(text = "", error = false) {
+  notice.textContent = text;
+  notice.classList.toggle("error", error);
 }
-byId("loginTab").addEventListener("click", () => showTab(false));
-byId("signupTab").addEventListener("click", () => showTab(true));
-
-byId("signupForm").addEventListener("submit", event => {
-  event.preventDefault();
-  const students = read("campusStudents") || [];
-  const name = byId("studentName").value.trim();
-  const email = byId("studentEmail").value.trim().toLowerCase();
-  if (!name) return message("Enter your full name.", true);
-  if (email === admin.email || students.some(student => student.email === email)) {
-    return message("That email is already registered.", true);
+function closeMenu() {
+  sidebar.classList.remove("open");
+  menu.setAttribute("aria-expanded", "false");
+}
+function go(destination, text = "") {
+  if (route() === destination) {
+    refresh(); notify(text); return;
   }
-  students.push({ name, email, password: byId("studentPassword").value, role: "student" });
-  save("campusStudents", students);
-  byId("signupForm").reset();
-  showTab(false);
-  byId("role").value = "student";
-  byId("loginEmail").value = email;
-  message("Account created. You can now log in.");
+  pendingNotice = text;
+  location.hash = destination;
+}
+function perform(fn, text, destination = "") {
+  try {
+    fn();
+    if (route() === "login") returnRoute = "";
+    if (destination) go(destination, text);
+    else { refresh(); notify(text); }
+  } catch (error) {
+    notify(error.message || "Something went wrong. Please try again.", true);
+  }
+}
+function navItem(label, destination, symbol) {
+  const current = route();
+  const active = current === destination || (destination === "explore" && current.startsWith("event/")) ||
+    (destination === "manage" && (current.startsWith("edit/") || current === "new-event")) ||
+    (destination === "my-events" && (current.startsWith("ticket/") || current.startsWith("feedback/")));
+  return h("a", { href: "#" + destination, className: "nav-item" + (active ? " active" : ""),
+    "aria-current": active ? "page" : null }, icon(symbol), label);
+}
+function navGroup(label, items) {
+  return h("div", {}, h("p", { className: "nav-group" }, label), items);
+}
+function renderNav() {
+  const user = Campus.session();
+  const nav = document.getElementById("navigation");
+  const groups = [navGroup("Discover", [
+    navItem("Explore events", "explore", "explore"), navItem("Calendar", "calendar", "calendar")
+  ])];
+  if (user?.role === "student") groups.push(navGroup("Student", [
+    navItem("My events", "my-events", "ticket"), navItem("Profile", "profile", "user")
+  ]));
+  if (user?.role === "admin") groups.push(navGroup("Admin", [
+    navItem("Manage events", "manage", "manage"), navItem("Analytics", "analytics", "chart"),
+    navItem("Check-in", "check-in", "check")
+  ]));
+  if (!user) groups.push(navGroup("Account", [
+    navItem("Log in", "login", "user"), navItem("Student sign up", "signup", "user")
+  ]));
+  nav.replaceChildren(...groups);
+  const account = document.getElementById("sidebarAccount");
+  account.replaceChildren();
+  if (user) {
+    account.append(h("div", { className: "account-line" }, h("span", { className: "avatar", "aria-hidden": "true" }, user.name.charAt(0).toUpperCase()),
+      h("div", {}, h("strong", {}, user.name), h("small", {}, user.role === "admin" ? "Admin" : "Student"))),
+      button("Log out", () => {
+        Campus.logout(); returnRoute = ""; go("explore", "Logged out.");
+      }, "nav-item"));
+  }
+}
+function renderTheme() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  document.getElementById("themeToggle").replaceChildren(icon(dark ? "sun" : "moon"),
+    document.createTextNode(dark ? "Light mode" : "Dark mode"));
+}
+function refresh() {
+  const current = route();
+  const [name, id] = current.split("/");
+  const user = Campus.session();
+  renderNav();
+  const labels = { explore: "Explore", calendar: "Calendar", event: "Event details", login: "Log in",
+    signup: "Student sign up", "my-events": "My events", profile: "Profile", ticket: "Digital ticket",
+    feedback: "Feedback", manage: "Manage events", "new-event": "Create event", edit: "Edit event",
+    analytics: "Analytics", "check-in": "Check-in" };
+  document.getElementById("breadcrumb").textContent = labels[name] || "Explore";
+  let content;
+  const studentPages = ["my-events", "profile", "ticket", "feedback"];
+  const adminPages = ["manage", "new-event", "edit", "analytics", "check-in"];
+  if ((studentPages.includes(name) && user?.role !== "student") || (adminPages.includes(name) && user?.role !== "admin")) {
+    content = UI.empty("Account required", "Log in with the appropriate account to open this page.");
+    content.append(link("Log in", "login"));
+  } else {
+    switch (name) {
+      case "explore": content = UI.discover(); break;
+      case "calendar": content = UI.calendar(); break;
+      case "event": content = UI.detail(id); break;
+      case "login": content = Pages.auth(false); break;
+      case "signup": content = Pages.auth(true); break;
+      case "my-events": content = Pages.myEvents(); break;
+      case "profile": content = Pages.profile(); break;
+      case "ticket": content = Pages.ticket(id); break;
+      case "feedback": content = Pages.feedback(id); break;
+      case "manage": content = Pages.manage(); break;
+      case "new-event": content = Pages.eventForm(); break;
+      case "edit": content = Pages.eventForm(id); break;
+      case "analytics": content = Pages.analytics(); break;
+      case "check-in": content = Pages.checkin(); break;
+      default: content = UI.empty("Page not found", "Choose a page from the navigation.");
+    }
+  }
+  page.replaceChildren(content);
+  document.title = (labels[name] || "Campus Events") + " · Campus Events";
+}
+document.getElementById("themeToggle").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("campusTheme", next);
+  renderTheme();
 });
-
-byId("loginForm").addEventListener("submit", event => {
-  event.preventDefault();
-  const email = byId("loginEmail").value.trim().toLowerCase();
-  const password = byId("loginPassword").value;
-  const role = byId("role").value;
-  const account = role === "admin" ? admin :
-    (read("campusStudents") || []).find(student => student.email === email);
-  if (!account || account.email !== email || account.password !== password) {
-    return message("Incorrect account type, email or password.", true);
-  }
-  save("campusSession", { name: account.name, role: account.role });
-  byId("loginForm").reset();
-  showDashboard();
-  message("Logged in successfully.");
-  byId("greeting").focus();
+menu.addEventListener("click", () => {
+  const open = sidebar.classList.toggle("open");
+  menu.setAttribute("aria-expanded", String(open));
+  if (open) document.getElementById("navigation").querySelector("a")?.focus();
 });
-
-function showDashboard() {
-  const session = read("campusSession");
-  byId("authLayout").hidden = !!session;
-  byId("dashboard").hidden = !session;
-  if (!session) return;
-  const isAdmin = session.role === "admin";
-  byId("adminPanel").hidden = !isAdmin;
-  byId("accountRole").textContent = isAdmin ? "Admin" : "Student";
-  byId("greeting").textContent = isAdmin ? "Admin dashboard" : "Student dashboard";
-  byId("pageDescription").textContent = "Welcome, " + session.name + ". " +
-    (isAdmin ? "Manage the campus event calendar." : "Browse the campus event calendar.");
-  renderEvents();
-}
-
-byId("logout").addEventListener("click", () => {
-  localStorage.removeItem("campusSession");
-  byId("eventForm").reset();
-  byId("dashMessage").textContent = "";
-  showTab(false);
-  showDashboard();
-  message("Logged out.");
-  byId("loginTab").focus();
+document.getElementById("navigation").addEventListener("click", event => {
+  if (event.target.closest("a")) closeMenu();
 });
-
-byId("eventForm").addEventListener("submit", event => {
-  event.preventDefault();
-  if (read("campusSession")?.role !== "admin") return;
-  const name = byId("eventName").value.trim();
-  const date = byId("eventDate").value;
-  const venue = byId("venue").value.trim();
-  const description = byId("description").value.trim();
-  const seats = Number(byId("seats").value);
-  if (!name || !date || !venue || !description || !Number.isInteger(seats) || seats < 1) {
-    return message("Fill in all fields and enter a positive whole number of seats.", true);
-  }
-  const events = read("campusEvents") || [];
-  events.push({ name, date, venue, seats, description });
-  save("campusEvents", events);
-  byId("eventForm").reset();
-  renderEvents();
-  message("Event added successfully.");
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && sidebar.classList.contains("open")) { closeMenu(); menu.focus(); }
 });
-
-// Use local dates so an event today counts as upcoming.
-function todayKey() {
-  const now = new Date();
-  const pad = n => String(n).padStart(2, "0");
-  return now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate());
-}
-
-function dateParts(value) {
-  const date = new Date(value + "T12:00:00");
-  if (Number.isNaN(date.getTime())) return { day: "—", month: "", full: "Date unavailable" };
-  const month = date.toLocaleString("en-GB", { month: "short" });
-  const day = String(date.getDate()).padStart(2, "0");
-  return { day, month, full: day + " " + month + " " + date.getFullYear() };
-}
-
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function renderEvents() {
-  const events = read("campusEvents") || [];
-  const today = todayKey();
-  byId("totalEvents").textContent = events.length;
-  byId("upcomingEvents").textContent = events.filter(item => item.date >= today).length;
-  byId("totalSeats").textContent = events.reduce((sum, item) => sum + (Number(item.seats) || 0), 0);
-  byId("eventCount").textContent = events.length + (events.length === 1 ? " event" : " events");
-  const list = byId("eventList");
-  list.replaceChildren();
-  if (!events.length) {
-    const empty = element("div", "empty-state");
-    empty.append(element("strong", "", "No events yet"),
-      element("span", "", read("campusSession")?.role === "admin"
-        ? "Add your first event using the form above."
-        : "Campus events will appear here when an admin adds them."));
-    list.append(empty);
-    return;
+setInterval(() => {
+  const countdown = document.querySelector("[data-countdown]");
+  if (countdown) countdown.textContent = UI.countdownText(countdown.getAttribute("data-countdown"));
+}, 60000);
+window.addEventListener("hashchange", () => {
+  closeMenu(); refresh(); notify(pendingNotice); pendingNotice = "";
+  const heading = page.querySelector("h1");
+  if (heading) { heading.setAttribute("tabindex", "-1"); heading.focus(); }
+  window.scrollTo(0, 0);
+});
+window.addEventListener("storage", event => {
+  if (event.key?.startsWith("campus")) {
+    if (event.key === "campusTheme") {
+      document.documentElement.dataset.theme = localStorage.getItem("campusTheme") === "dark" ? "dark" : "light";
+    }
+    refresh(); renderTheme();
   }
-  for (const item of [...events].sort((a, b) => a.date.localeCompare(b.date))) {
-    const date = dateParts(item.date);
-    const card = element("article", "event");
-    const top = element("div", "event-top");
-    const block = element("div", "date-block");
-    block.setAttribute("aria-hidden", "true");
-    block.append(element("span", "date-day", date.day), element("span", "date-month", date.month));
-    const title = element("div", "event-title");
-    title.append(element("h3", "", item.name), element("p", "event-date", date.full));
-    top.append(block, title);
-    const meta = element("div", "event-meta");
-    meta.append(element("span", "", "Venue: " + item.venue), element("span", "", item.seats + " seats"));
-    card.append(top, meta, element("p", "event-description", item.description));
-    list.append(card);
-  }
+});
+document.documentElement.dataset.theme = localStorage.getItem("campusTheme") === "dark" ? "dark" : "light";
+// Give old student sessions an email by asking for one fresh login.
+if (Campus.session()?.role === "student" && !Campus.session().email) {
+  Campus.logout(); pendingNotice = "Please log in again to access your tickets.";
 }
-
-showDashboard();
+renderTheme();
+refresh();
+if (pendingNotice) { notify(pendingNotice); pendingNotice = ""; }
